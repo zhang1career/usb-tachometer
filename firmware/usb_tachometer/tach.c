@@ -46,6 +46,8 @@ static void put_str(char **pp, const char *s)
 #define TACH_STALE_MS       500U
 #define TACH_RPM_WIN_MS     1000U
 #define TACH_DEBOUNCE_MS    3U
+/* ~10000 RPM at PPR=1: period ~= 6 ms */
+#define TACH_PERIOD_MIN_MS  6U
 #define TACH_SCALE_DEF      1000
 #define TACH_SCALE_MIN      500
 #define TACH_SCALE_MAX      1500
@@ -73,8 +75,22 @@ static __xdata uint32_t g_win_base_ms = 0;
 static __xdata uint32_t g_win_base_total = 0;
 static __xdata uint32_t g_rpm_cache_x100 = 0;
 static __xdata uint8_t g_rpm_cache_valid = 0;
+static __xdata uint32_t g_instant_rpm_x100 = 0;
 
 static uint32_t tach_now_ms(void);
+
+static void tach_update_instant_rpm(uint32_t period_ms)
+{
+  uint32_t rpm;
+
+  if (period_ms < TACH_PERIOD_MIN_MS) {
+    return;
+  }
+  rpm = 6000000UL / (g_ppr * period_ms);
+  if (rpm <= 999999UL) {
+    g_instant_rpm_x100 = rpm;
+  }
+}
 
 static void tach_timer0_reload_1ms(void)
 {
@@ -101,9 +117,23 @@ static void tach_sync_from_t2(void)
   if (delta == 0U) {
     return;
   }
-  g_total_pulses += (uint32_t)delta;
-  g_interval_pulses += (uint32_t)delta;
-  g_last_edge_ms = tach_now_ms();
+  {
+    uint32_t now = tach_now_ms();
+    uint32_t span;
+
+    span = now - g_last_edge_ms;
+    if (g_last_edge_ms != 0U && span > 0U) {
+      uint32_t per = span / (uint32_t)delta;
+
+      if (per == 0U) {
+        per = 1U;
+      }
+      tach_update_instant_rpm(per);
+    }
+    g_total_pulses += (uint32_t)delta;
+    g_interval_pulses += (uint32_t)delta;
+    g_last_edge_ms = now;
+  }
 }
 
 static void tach_t2_counter_init(void)
@@ -123,6 +153,9 @@ static void tach_sample_edges(uint32_t now)
 
   if (g_edge_fall) {
     if (g_last_level != 0U && level == 0U && now >= g_refractory_until_ms) {
+      if (g_last_edge_ms != 0U) {
+        tach_update_instant_rpm(now - g_last_edge_ms);
+      }
       g_total_pulses++;
       g_interval_pulses++;
       g_last_edge_ms = now;
@@ -130,6 +163,9 @@ static void tach_sample_edges(uint32_t now)
     }
   } else {
     if (g_last_level == 0U && level != 0U && now >= g_refractory_until_ms) {
+      if (g_last_edge_ms != 0U) {
+        tach_update_instant_rpm(now - g_last_edge_ms);
+      }
       g_total_pulses++;
       g_interval_pulses++;
       g_last_edge_ms = now;
@@ -204,16 +240,27 @@ void tach_init(void)
   g_win_base_total = 0U;
   g_rpm_cache_valid = 0U;
   g_rpm_cache_x100 = 0U;
+  g_instant_rpm_x100 = 0U;
 }
 
 void tach_poll(void)
 {
+  uint32_t now;
+
   tach_tick_ms_poll();
+  now = tach_now_ms();
   if (g_edge_fall) {
     tach_sync_from_t2();
+    now = tach_now_ms();
   } else {
-    tach_sample_edges(tach_now_ms());
+    tach_sample_edges(now);
   }
+  tach_rpm_window_refresh(now);
+}
+
+uint32_t tach_now_ms_public(void)
+{
+  return tach_now_ms();
 }
 
 void tach_on_command_pin(char *out, uint16_t out_size)
@@ -253,6 +300,38 @@ static uint32_t tach_apply_cal_x100(uint32_t raw_x100)
   return (uint32_t)scaled;
 }
 
+void tach_snapshot_x100(uint32_t *rpm_x100_out)
+{
+  uint32_t now;
+  uint32_t raw_x100 = 0U;
+
+  if (rpm_x100_out == 0) {
+    return;
+  }
+  if (g_edge_fall) {
+    tach_sync_from_t2();
+  }
+  now = tach_now_ms();
+  if (g_last_edge_ms != 0U && (now - g_last_edge_ms) <= TACH_STALE_MS) {
+    raw_x100 = g_instant_rpm_x100;
+  }
+  *rpm_x100_out = tach_apply_cal_x100(raw_x100);
+}
+
+void tach_snapshot(uint32_t *rpm_out)
+{
+  uint32_t adj_x100;
+
+  if (rpm_out == 0) {
+    return;
+  }
+  tach_snapshot_x100(&adj_x100);
+  *rpm_out = (adj_x100 + 50UL) / 100UL;
+  if (*rpm_out > 999999UL) {
+    *rpm_out = 999999UL;
+  }
+}
+
 void tach_on_command_read(char *out, uint16_t out_size)
 {
   uint32_t pulses;
@@ -278,12 +357,9 @@ void tach_on_command_read(char *out, uint16_t out_size)
   g_last_read_ms = now;
 
   tach_rpm_window_refresh(now);
-  if (g_rpm_cache_valid != 0U) {
-    rpm_x100 = g_rpm_cache_x100;
-  }
-
   if (g_last_edge_ms != 0U && (now - g_last_edge_ms) <= TACH_STALE_MS) {
     stale = 0;
+    rpm_x100 = g_instant_rpm_x100;
   }
 
   {

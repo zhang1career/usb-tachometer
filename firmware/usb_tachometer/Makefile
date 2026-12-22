@@ -14,6 +14,7 @@ C_FILES = \
 	main.c \
 	tach.c \
 	wire.c \
+	disp.c \
 	../_upstream/include/debug.c
 
 FREQ_SYS = 16000000

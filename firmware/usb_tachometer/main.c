@@ -14,6 +14,7 @@
 #include <debug.h>
 #include "wire.h"
 #include "tach.h"
+#include "disp.h"
 
 __xdata __at (0x0000) uint8_t  Ep0Buffer[DEFAULT_ENDP0_SIZE];      // Endpoint 0 OUT & IN buffer, must be an even address
 __xdata __at (0x0040) uint8_t  Ep1Buffer[DEFAULT_ENDP1_SIZE];       //Endpoint 1 upload buffer
@@ -178,27 +179,6 @@ void USBDeviceEndPointCfg()
     UEP0_DMA = (uint16_t) Ep0Buffer;                                                      //Endpoint 0 data transfer address
     UEP4_1_MOD = 0X40;                                                         //Endpoint 1 upload buffer; endpoint 0 single 64-byte send and receive buffer
     UEP0_CTRL = UEP_R_RES_ACK | UEP_T_RES_NAK;                                 //Manual flip, OUT transaction returns ACK, IN transaction returns NAK
-}
-
-/*******************************************************************************
-* Function Name  : Config_Uart1(uint8_t *cfg_uart)
-* Description    : Configure serial port 1 parameters
-* Input          : Serial port configuration parameters Four bit baud rate, stop bit, parity, data bit
-* Output         : None
-* Return         : None
-*******************************************************************************/
-inline void Config_Uart1(uint8_t *cfg_uart)
-{
-    uint32_t uart1_buad = 0;
-    // why not: uint32_t uart1_buad = *(uint32_t *)cfg_uart;
-    *((uint8_t *)&uart1_buad) = cfg_uart[0];
-    *((uint8_t *)&uart1_buad+1) = cfg_uart[1];
-    *((uint8_t *)&uart1_buad+2) = cfg_uart[2];
-    *((uint8_t *)&uart1_buad+3) = cfg_uart[3];
-
-    //  SBAUD1 = 256 - Fsys / 16 / baud rate, rounded to int
-    SBAUD1 = 256 - ((FREQ_SYS/8/uart1_buad) + 1) /2;
-    IE_UART1 = 1;
 }
 
 /*******************************************************************************
@@ -390,11 +370,7 @@ void DeviceInterrupt(void) __interrupt (INT_NO_USB)                       //USB 
                                     }
                                     SAFE_MOD = 0x55;
                                     SAFE_MOD = 0xAA;
-                                    WAKE_CTRL = bWAK_BY_USB | bWAK_RXD0_LO | bWAK_RXD1_LO;                      //USB或者RXD0/1有信号时可被唤醒
-                                    PCON |= PD;                                                                 //睡眠
-                                    SAFE_MOD = 0x55;
-                                    SAFE_MOD = 0xAA;
-                                    WAKE_CTRL = 0x00;
+                                    /* P1.7 display TX: stay out of power-down on USB suspend */
                                 }
                                 else
                                 {
@@ -509,7 +485,6 @@ void DeviceInterrupt(void) __interrupt (INT_NO_USB)                       //USB 
                 if( U_TOG_OK )
                 {
                     memcpy(LineCoding,UsbSetupBuf,USB_RX_LEN);
-                    Config_Uart1(LineCoding);
                     UEP0_T_LEN = 0;
                     UEP0_CTRL |= UEP_R_RES_ACK | UEP_T_RES_ACK;  // 准备上传0包
                 }
@@ -555,17 +530,7 @@ void DeviceInterrupt(void) __interrupt (INT_NO_USB)                       //USB 
 #ifdef DE_PRINTF
             printf( "suspend\n" );                                                             //睡眠状态
 #endif
-            while ( XBUS_AUX & bUART0_TX )
-            {
-                ;    //等待发送完成
-            }
-            SAFE_MOD = 0x55;
-            SAFE_MOD = 0xAA;
-            WAKE_CTRL = bWAK_BY_USB | bWAK_RXD0_LO | bWAK_RXD1_LO;                      //USB或者RXD0/1有信号时可被唤醒
-            PCON |= PD;                                                                 //睡眠
-            SAFE_MOD = 0x55;
-            SAFE_MOD = 0xAA;
-            WAKE_CTRL = 0x00;
+            /* P1.7 display TX: stay out of power-down on USB suspend */
         }
     }
     else {                                                                             //意外的中断,不可能发生的情况
@@ -579,15 +544,16 @@ void DeviceInterrupt(void) __interrupt (INT_NO_USB)                       //USB 
 *******************************************************************************/
 void Uart1_ISR(void) __interrupt (INT_NO_UART1)
 {
-    if(U1RI)   //收到数据
+    if(U1RI)
     {
-        Receive_Uart_Buf[Uart_Input_Point++] = SBUF1;
-        UartByteCount++;                    //Number of bytes remaining in the current buffer
-        if(Uart_Input_Point>=UART_REV_LEN)
-            Uart_Input_Point = 0;           //Write pointer
-        U1RI =0;
+        (void)SBUF1;
+        U1RI = 0;
     }
-
+    if(U1TI)
+    {
+        U1TI = 0;
+        disp_uart_tx_isr();
+    }
 }
 
 //主函数
@@ -597,17 +563,19 @@ main()
     mDelaymS(5);
     tach_init();
     wire_init();
+    disp_uart_init();
     USBDeviceCfg();
     USBDeviceEndPointCfg();
     USBDeviceIntCfg();
     UEP0_T_LEN = 0;
     UEP1_T_LEN = 0;
     UEP2_T_LEN = 0;
-    IE_UART1 = 0;
+    IE_UART1 = 1;
     EA = 1;
 
     while (1) {
         tach_poll();
+        disp_poll();
         if (UsbConfig && USBByteCount) {
             wire_rx_byte(Ep2Buffer[USBBufOutPoint++]);
             USBByteCount--;
