@@ -1,0 +1,15 @@
+version: 1
+
+instruments:
+  usb_tach_bench:
+    driver: usb_tachometer
+    transport: serial
+    address: "/dev/cu.usbmodem1411201"
+    options:
+      pin: p1.4
+      pulses_per_rev: 1
+      edge: fall
+      baud: 115200
+
+roles:
+  tach: usb_tach_bench
