@@ -15,6 +15,7 @@
 #include "wire.h"
 #include "tach.h"
 #include "disp.h"
+#include "calstore.h"
 
 __xdata __at (0x0000) uint8_t  Ep0Buffer[DEFAULT_ENDP0_SIZE];      // Endpoint 0 OUT & IN buffer, must be an even address
 __xdata __at (0x0040) uint8_t  Ep1Buffer[DEFAULT_ENDP1_SIZE];       //Endpoint 1 upload buffer
@@ -562,6 +563,16 @@ main()
     CfgFsys( );
     mDelaymS(5);
     tach_init();
+    calstore_load();
+    if (calstore_persisted() == CALSTORE_PERSIST_ROM) {
+      if (tach_cal_set_milli(g_calstore_loaded_sm, g_calstore_loaded_oc) == 0U) {
+        g_cal_from_rom = 1U;
+        g_cal_rom_seq = calstore_seq();
+      }
+    } else {
+      g_cal_from_rom = 0U;
+      g_cal_rom_seq = 0U;
+    }
     wire_init();
     disp_uart_init();
     USBDeviceCfg();

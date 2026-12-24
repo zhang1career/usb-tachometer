@@ -46,7 +46,7 @@ def main() -> None:
     p.add_argument("--baud", type=int, default=115200)
     args = p.parse_args()
     ser = serial.Serial(args.port, args.baud, timeout=0.05)
-    for cmd in ("*IDN?", "TACH:PIN?", "TACH:CAL:GET?", "TACH:READ?"):
+    for cmd in ("*IDN?", "TACH:CAL:GET?", "TACH:READ?"):
         print(f">> {cmd}")
         print(query(ser, cmd))
     ser.close()

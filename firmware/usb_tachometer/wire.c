@@ -1,5 +1,7 @@
 #include "wire.h"
 #include "tach.h"
+#include "disp.h"
+#include "calstore.h"
 #include <ch554.h>
 #include <ch554_usb.h>
 
@@ -98,11 +100,6 @@ static void wire_dispatch(char *line)
     cdc_send(s_resp);
     return;
   }
-  if (str_eq(line, "TACH:PIN?")) {
-    tach_on_command_pin(s_resp, sizeof(s_resp));
-    cdc_send(s_resp);
-    return;
-  }
   if (str_prefix(line, "TACH:CAL:SET", 12)) {
     int32_t sm = 0;
     int32_t oc = 0;
@@ -117,39 +114,30 @@ static void wire_dispatch(char *line)
         oc = parse_i32(q + 13);
       }
     }
+    if (oc < CALSTORE_OFFSET_MIN || oc > CALSTORE_OFFSET_MAX) {
+      cdc_send("ERR,1,cal_range\r\n");
+      return;
+    }
+    if (sm < 500 || sm > 1500) {
+      cdc_send("ERR,1,cal_range\r\n");
+      return;
+    }
+    while (disp_tx_idle() == 0U) {
+      tach_poll();
+    }
+    g_calstore_req_sm = sm;
+    g_calstore_req_oc = oc;
+    if (calstore_commit_req() != 0U) {
+      cdc_send("ERR,3,rom_write\r\n");
+      return;
+    }
     if (tach_cal_set_milli(sm, oc) != 0U) {
       cdc_send("ERR,1,cal_range\r\n");
       return;
     }
-    cdc_send("OK persisted=ram\r\n");
-    return;
-  }
-  if (str_prefix(line, "TACH:CFG:SET", 12)) {
-    char pin[12] = "p1.4";
-    uint32_t ppr = 1;
-    uint8_t fall = 1U;
-    const char *pp;
-    pp = find_substr(line, "PIN,");
-    if (pp) {
-      uint8_t i = 0;
-      pp += 4;
-      while (*pp && *pp != ',' && i < sizeof(pin) - 1U) {
-        pin[i++] = *pp++;
-      }
-      pin[i] = '\0';
-    }
-    pp = find_substr(line, "PPR,");
-    if (pp) {
-      ppr = (uint32_t)parse_i32(pp + 4);
-    }
-    if (find_substr(line, "EDGE,RISE")) {
-      fall = 0U;
-    }
-    if (tach_cfg_set(pin, ppr, fall) != 0U) {
-      cdc_send("ERR,2,cfg\r\n");
-      return;
-    }
-    cdc_send("OK\r\n");
+    g_cal_from_rom = 1U;
+    g_cal_rom_seq = calstore_seq();
+    cdc_send(calstore_last_write_done() != 0U ? "OK rom wr=1\r\n" : "OK rom wr=0\r\n");
     return;
   }
   cdc_send("ERR,9,unknown_cmd\r\n");

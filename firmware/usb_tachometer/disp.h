@@ -9,6 +9,7 @@
 
 void disp_uart_init(void);
 void disp_poll(void);
+uint8_t disp_tx_idle(void);
 
 /* display-digits wire packet; returns total byte count (incl. checksum). */
 uint8_t disp_frame_encode(int32_t value, uint8_t display_len, uint8_t decimals, uint8_t *out);

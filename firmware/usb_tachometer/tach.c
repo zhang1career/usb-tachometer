@@ -69,6 +69,8 @@ static __xdata char g_pin_name[8] = "p1.4";
 static __xdata int32_t g_scale_milli = TACH_SCALE_DEF;
 static __xdata int32_t g_offset_centi = 0;
 static __xdata uint8_t g_cal_valid = 0;
+__xdata uint8_t g_cal_from_rom = 0U;
+__xdata uint16_t g_cal_rom_seq = 0U;
 static __xdata uint16_t g_t2_snap = 0;
 
 static __xdata uint32_t g_win_base_ms = 0;
@@ -263,32 +265,22 @@ uint32_t tach_now_ms_public(void)
   return tach_now_ms();
 }
 
-void tach_on_command_pin(char *out, uint16_t out_size)
+static void append_i32(char **pp, int32_t v)
 {
-  char *p = out;
-  uint8_t level = (P1 & TACH_PIN_MASK) ? 1U : 0U;
-
-  (void)out_size;
-  put_str(&p, "LEVEL,");
-  *p++ = level ? '1' : '0';
-  if (g_edge_fall) {
-    tach_sync_from_t2();
+  if (v < 0) {
+    *(*pp)++ = '-';
+    v = (int32_t)(-(uint32_t)v);
   }
-  put_str(&p, ",TOTAL,");
-  append_uint(&p, g_total_pulses);
-  put_str(&p, ",T2,");
-  append_uint(&p, (uint32_t)T2COUNT);
-  put_str(&p, ",EDGE,");
-  put_str(&p, g_edge_fall ? "FALL" : "RISE");
-  *p++ = '\r';
-  *p++ = '\n';
-  *p = '\0';
+  append_uint(pp, (uint32_t)v);
 }
 
 static uint32_t tach_apply_cal_x100(uint32_t raw_x100)
 {
   int32_t scaled;
 
+  if (raw_x100 == 0U) {
+    return 0U;
+  }
   if (g_cal_valid == 0U) {
     return raw_x100;
   }
@@ -334,9 +326,7 @@ void tach_snapshot(uint32_t *rpm_out)
 
 void tach_on_command_read(char *out, uint16_t out_size)
 {
-  uint32_t pulses;
   uint32_t now;
-  uint32_t dt_ms;
   uint32_t rpm_x100 = 0;
   uint32_t adj_x100;
   uint8_t stale = 1;
@@ -345,15 +335,10 @@ void tach_on_command_read(char *out, uint16_t out_size)
     tach_sync_from_t2();
   }
   EA = 0;
-  pulses = g_interval_pulses;
   g_interval_pulses = 0U;
   EA = 1;
 
   now = tach_now_ms();
-  dt_ms = now - g_last_read_ms;
-  if (dt_ms == 0U) {
-    dt_ms = 1U;
-  }
   g_last_read_ms = now;
 
   tach_rpm_window_refresh(now);
@@ -371,28 +356,12 @@ void tach_on_command_read(char *out, uint16_t out_size)
     append_uint(&p, adj_x100 / 100U);
     *p++ = '.';
     append_frac2(&p, adj_x100 % 100U);
-    put_str(&p, ",RAW_RPM,");
-    append_uint(&p, rpm_x100 / 100U);
-    *p++ = '.';
-    append_frac2(&p, rpm_x100 % 100U);
     put_str(&p, ",CAL,");
     *p++ = g_cal_valid ? '1' : '0';
     put_str(&p, ",SCALE_MILLI,");
     append_uint(&p, (uint32_t)g_scale_milli);
     put_str(&p, ",OFFSET_CENTI,");
-    append_uint(&p, (uint32_t)g_offset_centi);
-    put_str(&p, ",PPR,");
-    append_uint(&p, g_ppr);
-    put_str(&p, ",PIN,");
-    put_str(&p, g_pin_name);
-    put_str(&p, ",PULSES,");
-    append_uint(&p, pulses);
-    put_str(&p, ",DT_MS,");
-    append_uint(&p, dt_ms);
-    put_str(&p, ",TOTAL,");
-    append_uint(&p, g_total_pulses);
-    put_str(&p, ",EDGE,");
-    put_str(&p, g_edge_fall ? "FALL" : "RISE");
+    append_i32(&p, g_offset_centi);
     put_str(&p, ",STALE,");
     *p++ = stale ? '1' : '0';
     *p++ = '\r';
@@ -411,12 +380,15 @@ void tach_on_command_cal_get(char *out, uint16_t out_size)
   put_str(&p, ",SCALE_MILLI,");
   append_uint(&p, (uint32_t)g_scale_milli);
   put_str(&p, ",OFFSET_CENTI,");
-  append_uint(&p, (uint32_t)g_offset_centi);
+  append_i32(&p, g_offset_centi);
   put_str(&p, ",PPR,");
   append_uint(&p, g_ppr);
-  put_str(&p, ",PIN,");
-  put_str(&p, g_pin_name);
-  put_str(&p, ",PERSISTED,ram\r\n");
+  put_str(&p, ",PERSISTED,");
+  put_str(&p, g_cal_from_rom != 0U ? "rom" : "none");
+  put_str(&p, ",SEQ,");
+  append_uint(&p, (uint32_t)g_cal_rom_seq);
+  *p++ = '\r';
+  *p++ = '\n';
   *p = '\0';
 }
 
@@ -428,24 +400,5 @@ uint8_t tach_cal_set_milli(int32_t scale_milli, int32_t offset_centi)
   g_scale_milli = scale_milli;
   g_offset_centi = offset_centi;
   g_cal_valid = 1U;
-  return 0U;
-}
-
-uint8_t tach_cfg_set(const char *pin, uint32_t ppr, uint8_t edge_fall)
-{
-  if (ppr == 0U || pin == 0) {
-    return 1U;
-  }
-  {
-    uint8_t i = 0;
-    while (pin[i] != '\0' && i < sizeof(g_pin_name) - 1U) {
-      g_pin_name[i] = pin[i];
-      i++;
-    }
-    g_pin_name[i] = '\0';
-  }
-  g_pin_name[sizeof(g_pin_name) - 1U] = '\0';
-  g_ppr = ppr;
-  g_edge_fall = edge_fall;
   return 0U;
 }

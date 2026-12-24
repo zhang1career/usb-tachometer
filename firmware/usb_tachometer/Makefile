@@ -15,10 +15,20 @@ C_FILES = \
 	tach.c \
 	wire.c \
 	disp.c \
-	../_upstream/include/debug.c
+	calstore.c \
+	delay.c
+
+CFLAGS_NOAUTO = -V -mmcs51 --model-small \
+	--xram-size $(XRAM_SIZE) --xram-loc $(XRAM_LOC) \
+	--code-size $(CODE_SIZE) \
+	-I$(ROOT_DIR)../include -DFREQ_SYS=$(FREQ_SYS) \
+	--opt-code-size
+
+calstore.rel: calstore.c
+	$(CC) -c $(CFLAGS_NOAUTO) calstore.c
 
 FREQ_SYS = 16000000
-EXTRA_FLAGS = --stack-auto
+EXTRA_FLAGS = --stack-auto --opt-code-size
 pre-flash:
 
 include ../_upstream/examples/Makefile.include

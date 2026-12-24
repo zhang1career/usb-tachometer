@@ -155,6 +155,11 @@ static void disp_send_rpm_snapshot(uint32_t now_ms)
   disp_start_tx(packet, n);
 }
 
+uint8_t disp_tx_idle(void)
+{
+  return (uint8_t)(s_tx_busy == 0U);
+}
+
 void disp_poll(void)
 {
   uint32_t now;
